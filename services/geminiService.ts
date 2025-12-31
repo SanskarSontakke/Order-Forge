@@ -1,0 +1,186 @@
+import { GoogleGenAI, Chat, GenerateContentResponse, Part } from "@google/genai";
+
+// Initialize the client
+const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+
+const MODEL_NAME = 'gemini-3-pro-preview';
+const IMAGE_MODEL_NAME = 'gemini-2.5-flash-image';
+const CAPTION_MODEL_NAME = 'gemini-3-flash-preview';
+
+const SYSTEM_INSTRUCTION = `
+You are Order Forge, an elite home organization and interior design intelligence. 
+Your goal is to help users forge order from chaos, transforming cluttered spaces into functional, highly organized environments.
+
+When analyzing a room:
+1. Identify the specific type of room (bedroom, kitchen, etc.).
+2. Spot specific clutter items (garbage, laundry, miscellaneous papers, toys, etc.).
+3. Provide actionable, step-by-step instructions on how to start cleaning.
+4. Suggest storage solutions suitable for the visible items.
+5. Be direct, encouraging, and practical. 
+6. Use markdown formatting (bolding, lists) to make your advice easy to read.
+
+If the user asks follow-up questions, continue to provide specific advice based on the original image context.
+`;
+
+export class GeminiService {
+  private chat: Chat | null = null;
+
+  async startChatWithImage(
+    imageBase64: string, 
+    mimeType: string,
+    onChunk: (text: string) => void
+  ): Promise<string> {
+    try {
+      this.chat = ai.chats.create({
+        model: MODEL_NAME,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+        },
+      });
+
+      const initialPrompt = "Please analyze this image of my room. Identify the main sources of clutter and give me a step-by-step plan to organize it.";
+
+      const responseStream = await this.chat.sendMessageStream({
+        message: {
+          role: 'user',
+          parts: [
+            {
+              text: initialPrompt
+            },
+            {
+              inlineData: {
+                data: imageBase64,
+                mimeType: mimeType
+              }
+            }
+          ]
+        }
+      });
+
+      let fullText = "";
+      for await (const chunk of responseStream) {
+        const c = chunk as GenerateContentResponse;
+        if (c.text) {
+          fullText += c.text;
+          onChunk(c.text);
+        }
+      }
+      return fullText;
+
+    } catch (error) {
+      console.error("Error starting chat with image:", error);
+      throw error;
+    }
+  }
+
+  async sendMessage(
+    text: string, 
+    image: { base64: string, mimeType: string } | null = null,
+    onChunk: (text: string) => void
+  ): Promise<string> {
+    if (!this.chat) {
+      throw new Error("Chat session not initialized. Please upload an image first.");
+    }
+
+    try {
+      let messageInput: string | { role: string, parts: Part[] };
+      
+      if (image) {
+        const parts: Part[] = [];
+        if (text) parts.push({ text });
+        parts.push({
+          inlineData: {
+            data: image.base64,
+            mimeType: image.mimeType
+          }
+        });
+        messageInput = { role: 'user', parts };
+      } else {
+        messageInput = text;
+      }
+
+      const responseStream = await this.chat.sendMessageStream({
+        message: messageInput
+      });
+
+      let fullText = "";
+      for await (const chunk of responseStream) {
+        const c = chunk as GenerateContentResponse;
+        if (c.text) {
+          fullText += c.text;
+          onChunk(c.text);
+        }
+      }
+      return fullText;
+    } catch (error) {
+      console.error("Error sending message:", error);
+      throw error;
+    }
+  }
+
+  async generateInspirationalImage(prompt: string, style: string = 'photorealistic'): Promise<string> {
+    try {
+      let styleInstruction = "";
+      switch (style) {
+        case 'cartoonish':
+          styleInstruction = "Generate a colorful, cartoon-style illustration";
+          break;
+        case 'blueprint':
+          styleInstruction = "Generate a technical architectural blueprint or line drawing sketch";
+          break;
+        case 'photorealistic':
+        default:
+          styleInstruction = "Generate a high-quality, photorealistic interior design photograph";
+          break;
+      }
+
+      const response = await ai.models.generateContent({
+        model: IMAGE_MODEL_NAME,
+        contents: {
+          parts: [{ 
+            text: `${styleInstruction} of a room based on this description: ${prompt}. The room must be perfectly organized, clean, and decluttered. Ensure high quality details and professional composition.` 
+          }]
+        },
+        config: {
+          imageConfig: {
+            aspectRatio: "16:9"
+          }
+        }
+      });
+
+      // Iterate through candidates and parts to find the image
+      for (const candidate of response.candidates || []) {
+        for (const part of candidate.content?.parts || []) {
+          if (part.inlineData) {
+            return `data:${part.inlineData.mimeType};base64,${part.inlineData.data}`;
+          }
+        }
+      }
+      
+      throw new Error("No image generated by the model");
+    } catch (error) {
+      console.error("Image generation failed:", error);
+      throw error;
+    }
+  }
+
+  async generateImageCaption(base64: string, mimeType: string): Promise<string> {
+    try {
+      const response = await ai.models.generateContent({
+        model: CAPTION_MODEL_NAME,
+        contents: {
+          parts: [
+            { text: "Analyze this image and provide a concise, objective description of the room and its contents, focusing on clutter levels and furniture layout." },
+            { inlineData: { data: base64, mimeType: mimeType } }
+          ]
+        }
+      });
+      return response.text || "No description available.";
+    } catch (error) {
+      console.error("Caption generation failed:", error);
+      return "Unable to generate description.";
+    }
+  }
+}
+
+export const geminiService = new GeminiService();

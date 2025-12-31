@@ -1,0 +1,7 @@
+{
+  "name": "Order Forge",
+  "description": "An intelligent room organization assistant that analyzes your space and provides actionable decluttering advice through an interactive chat.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}
